@@ -1,51 +1,49 @@
 // src/lib/fetcher.ts
-// Universal helper that works both in Next server components and the browser.
-// Use NEXT_PUBLIC_API_BASE to switch backend origin later (can be relative '/api' in dev).
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? 'http://localhost:8000'
 
-const PUBLIC_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '/api'
-const INTERNAL_HOST = process.env.NEXT_INTERNAL_HOST // optional e.g. http://localhost:3000
-
-function resolveBaseForServer() {
-  if (/^https?:\/\//.test(PUBLIC_BASE)) return PUBLIC_BASE.replace(/\/$/, '')
-  if (INTERNAL_HOST) return INTERNAL_HOST.replace(/\/$/, '') + PUBLIC_BASE
-  const port = process.env.PORT ?? '3000'
-  return `http://localhost:${port}`.replace(/\/$/, '') + PUBLIC_BASE
+function readTokenFromCookie(): string | null {
+  if (typeof document === 'undefined') return null
+  const m = document.cookie.match(/(?:^|; )sm_token=([^;]+)/)
+  return m ? decodeURIComponent(m[1]) : null
 }
 
-function getBase() {
-  if (typeof window !== 'undefined') return PUBLIC_BASE.replace(/\/$/, '')
-  return resolveBaseForServer()
-}
+export async function request<T = any>(path: string, opts: { method?: string; body?: any; headers?: Record<string, string> } = {}) {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  const url = normalizedPath.startsWith('/api') ? `${API_BASE}${normalizedPath}` : `${API_BASE}/api${normalizedPath}`
 
-function buildUrl(path: string) {
-  const base = getBase()
-  return `${base.replace(/\/$/, '')}/${path.replace(/^\//, '')}`
-}
-
-export async function get<T = any>(path: string): Promise<T> {
-  const url = buildUrl(path)
-  if (typeof window === 'undefined') {
-    // eslint-disable-next-line no-console
-    console.log(`[fetcher] GET ${url}`)
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    ...(opts.headers ?? {}),
   }
-  const res = await fetch(url, { cache: 'no-store' })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`GET ${url} failed: ${res.status} ${res.statusText} ${text}`)
-  }
-  return (await res.json()) as T
-}
 
-export async function post<T = any>(path: string, body?: any): Promise<T> {
-  const url = buildUrl(path)
+  const token = readTokenFromCookie()
+  if (token && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+
   const res = await fetch(url, {
-    method: 'POST',
-    body: body ? JSON.stringify(body) : undefined,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    method: opts.method ?? 'GET',
+    headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    credentials: 'include',
   })
+
+  const text = await res.text().catch(() => '')
+  const data = text ? (() => { try { return JSON.parse(text) } catch { return text } })() : null
+
   if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`POST ${url} failed: ${res.status} ${res.statusText} ${text}`)
+    const err: any = new Error((data && (data as any).message) ? (data as any).message : `HTTP ${res.status}`)
+    err.status = res.status
+    err.payload = data
+    throw err
   }
-  return (await res.json()) as T
+
+  return data as T
 }
+
+// wrappers now accept optional headers where useful
+export const get = <T = any>(path: string, headers?: Record<string, string>) => request<T>(path, { method: 'GET', headers })
+export const post = <T = any>(path: string, body?: any, headers?: Record<string, string>) => request<T>(path, { method: 'POST', body, headers })
+export const patch = <T = any>(path: string, body?: any, headers?: Record<string, string>) => request<T>(path, { method: 'PATCH', body, headers })
+export const del = <T = any>(path: string, headers?: Record<string, string>) => request<T>(path, { method: 'DELETE', headers })
